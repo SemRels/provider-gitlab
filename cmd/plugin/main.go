@@ -39,8 +39,8 @@ func run(parent context.Context, stdout, stderr io.Writer, lookupEnv func(string
 		_, _ = fmt.Fprintf(stderr, "[dry-run] provider-gitlab: would create release %s for project %s\n", cfg.TagName, cfg.ProjectID)
 		_, _ = fmt.Fprintf(stdout, "[dry-run] would create GitLab release %s for project %s\n", cfg.TagName, cfg.ProjectID)
 		_, _ = fmt.Fprintf(stdout, "tag: %s\ntitle: %s\ntarget: %s/api/v4/projects/%s/releases\n", cfg.TagName, cfg.Name, strings.TrimRight(cfg.BaseURL, "/"), cfg.ProjectID)
-		if assets := strings.TrimSpace(valueFromEnv(lookupEnv, "SEMREL_PLUGIN_ASSETS", "")); assets != "" {
-			_, _ = fmt.Fprintf(stdout, "assets: %s\n", assets)
+		if cfg.Assets != "" {
+			_, _ = fmt.Fprintf(stdout, "assets: %s\n", cfg.Assets)
 		}
 		if cfg.Description != "" {
 			_, _ = fmt.Fprintf(stdout, "notes:\n%s\n", cfg.Description)
