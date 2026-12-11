@@ -28,21 +28,24 @@ const (
 
 // Config contains the GitLab release settings sourced from the SemRel environment.
 type Config struct {
-	BaseURL          string
-	AuthHeader       string
-	Token            string
-	ProjectID        string
-	TagName          string
-	Name             string
-	Description      string
-	Branch           string
-	DryRun           bool
-	Assets           string
-	CommentOnMRs     bool
-	CommitHashes     []string
-	ProjectURL       string
-	commentConfigErr error
-	HTTPClient       *http.Client
+	BaseURL           string
+	AuthHeader        string
+	Token             string
+	JobToken          string
+	TriggerPipeline   bool
+	ProjectID         string
+	TagName           string
+	Name              string
+	Description       string
+	Branch            string
+	DryRun            bool
+	Assets            string
+	CommentOnMRs      bool
+	CommitHashes      []string
+	ProjectURL        string
+	commentConfigErr  error
+	pipelineConfigErr error
+	HTTPClient        *http.Client
 }
 
 // Release represents the subset of the GitLab release response used by the plugin.
@@ -54,17 +57,19 @@ type Release struct {
 
 // Creator creates GitLab releases.
 type Creator struct {
-	baseURL     string
-	authHeader  string
-	token       string
-	projectID   string
-	tagName     string
-	name        string
-	description string
-	branch      string
-	assets      string
-	projectURL  string
-	httpClient  *http.Client
+	baseURL         string
+	authHeader      string
+	token           string
+	jobToken        string
+	triggerPipeline bool
+	projectID       string
+	tagName         string
+	name            string
+	description     string
+	branch          string
+	assets          string
+	projectURL      string
+	httpClient      *http.Client
 }
 
 type createReleaseRequest struct {
@@ -100,21 +105,31 @@ func ConfigFromLookupEnv(lookupEnv func(string) (string, bool)) Config {
 	}
 	authHeaderName, authHeaderValue := authHeader(lookupEnv)
 	commentOnMRs, commentErr := parsePluginBool(envValue(lookupEnv, "SEMREL_PLUGIN_COMMENT_ON_MRS"))
+	triggerPipeline, pipelineErr := parsePluginBool(envValue(lookupEnv, "SEMREL_PLUGIN_TRIGGER_PIPELINE"))
+	jobToken := strings.TrimSpace(envValue(lookupEnv, "SEMREL_PLUGIN_JOB_TOKEN"))
+	if jobToken == "" {
+		jobToken = strings.TrimSpace(envValue(lookupEnv, "CI_JOB_TOKEN"))
+	}
 	dryRunValue := strings.TrimSpace(envValue(lookupEnv, "SEMREL_DRY_RUN"))
 
 	cfg := Config{
-		BaseURL:      baseURL,
-		AuthHeader:   authHeaderName,
-		Token:        authHeaderValue,
-		ProjectID:    projectID,
-		TagName:      tagName,
-		Name:         tagName,
-		Description:  envValue(lookupEnv, "SEMREL_CHANGELOG"),
-		Branch:       strings.TrimSpace(envValue(lookupEnv, "SEMREL_BRANCH")),
-		DryRun:       strings.EqualFold(dryRunValue, "true") || dryRunValue == "1",
-		Assets:       strings.TrimSpace(envValue(lookupEnv, "SEMREL_PLUGIN_ASSETS")),
-		CommentOnMRs: commentOnMRs == nil || *commentOnMRs,
-		ProjectURL:   strings.TrimRight(strings.TrimSpace(envValue(lookupEnv, "CI_PROJECT_URL")), "/"),
+		BaseURL:         baseURL,
+		AuthHeader:      authHeaderName,
+		Token:           authHeaderValue,
+		JobToken:        jobToken,
+		TriggerPipeline: triggerPipeline != nil && *triggerPipeline,
+		ProjectID:       projectID,
+		TagName:         tagName,
+		Name:            tagName,
+		Description:     envValue(lookupEnv, "SEMREL_CHANGELOG"),
+		Branch:          strings.TrimSpace(envValue(lookupEnv, "SEMREL_BRANCH")),
+		DryRun:          strings.EqualFold(dryRunValue, "true") || dryRunValue == "1",
+		Assets:          strings.TrimSpace(envValue(lookupEnv, "SEMREL_PLUGIN_ASSETS")),
+		CommentOnMRs:    commentOnMRs == nil || *commentOnMRs,
+		ProjectURL:      strings.TrimRight(strings.TrimSpace(envValue(lookupEnv, "CI_PROJECT_URL")), "/"),
+	}
+	if pipelineErr != nil {
+		cfg.pipelineConfigErr = fmt.Errorf("SEMREL_PLUGIN_TRIGGER_PIPELINE: %w", pipelineErr)
 	}
 	if commentErr != nil {
 		cfg.commentConfigErr = fmt.Errorf("SEMREL_PLUGIN_COMMENT_ON_MRS: %w", commentErr)
@@ -127,6 +142,12 @@ func ConfigFromLookupEnv(lookupEnv func(string) (string, bool)) Config {
 
 // Validate reports missing or malformed configuration.
 func (c Config) Validate() error {
+	if c.pipelineConfigErr != nil {
+		return c.pipelineConfigErr
+	}
+	if c.TriggerPipeline && !c.DryRun && strings.TrimSpace(c.JobToken) == "" {
+		return errors.New("SEMREL_PLUGIN_JOB_TOKEN or CI_JOB_TOKEN is required when SEMREL_PLUGIN_TRIGGER_PIPELINE is enabled")
+	}
 	if c.commentConfigErr != nil {
 		return c.commentConfigErr
 	}
@@ -168,17 +189,19 @@ func New(cfg Config) *Creator {
 	}
 
 	return &Creator{
-		baseURL:     baseURL,
-		authHeader:  authHeaderName,
-		token:       strings.TrimSpace(cfg.Token),
-		projectID:   url.PathEscape(strings.TrimSpace(cfg.ProjectID)),
-		tagName:     strings.TrimSpace(cfg.TagName),
-		name:        strings.TrimSpace(cfg.Name),
-		description: cfg.Description,
-		branch:      strings.TrimSpace(cfg.Branch),
-		assets:      strings.TrimSpace(cfg.Assets),
-		projectURL:  strings.TrimRight(strings.TrimSpace(cfg.ProjectURL), "/"),
-		httpClient:  httpClient,
+		baseURL:         baseURL,
+		authHeader:      authHeaderName,
+		token:           strings.TrimSpace(cfg.Token),
+		jobToken:        strings.TrimSpace(cfg.JobToken),
+		triggerPipeline: cfg.TriggerPipeline && !cfg.DryRun,
+		projectID:       url.PathEscape(strings.TrimSpace(cfg.ProjectID)),
+		tagName:         strings.TrimSpace(cfg.TagName),
+		name:            strings.TrimSpace(cfg.Name),
+		description:     cfg.Description,
+		branch:          strings.TrimSpace(cfg.Branch),
+		assets:          strings.TrimSpace(cfg.Assets),
+		projectURL:      strings.TrimRight(strings.TrimSpace(cfg.ProjectURL), "/"),
+		httpClient:      httpClient,
 	}
 }
 
@@ -222,8 +245,36 @@ func (c *Creator) CreateRelease(ctx context.Context) (*Release, error) {
 	if err := c.uploadReleaseAssets(ctx); err != nil {
 		return nil, err
 	}
+	if c.triggerPipeline {
+		if err := c.triggerTagPipeline(ctx); err != nil {
+			return nil, err
+		}
+	}
 
 	return &release, nil
+}
+
+func (c *Creator) triggerTagPipeline(ctx context.Context) error {
+	// GitLab requires the job token as a form field on the pipeline triggers API.
+	form := url.Values{"ref": {c.tagName}, "token": {c.jobToken}}
+	endpoint := fmt.Sprintf("%s/api/v4/projects/%s/trigger/pipeline", c.baseURL, c.projectID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return fmt.Errorf("gitlab: create pipeline trigger request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("JOB-TOKEN", c.jobToken)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("gitlab: trigger tag pipeline: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusCreated {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		message := strings.ReplaceAll(strings.TrimSpace(string(body)), c.jobToken, "[redacted]")
+		return fmt.Errorf("gitlab: trigger tag pipeline: status %d: %s", resp.StatusCode, message)
+	}
+	return nil
 }
 
 func (c *Creator) uploadReleaseAssets(ctx context.Context) error {

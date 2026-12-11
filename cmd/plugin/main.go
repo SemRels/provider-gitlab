@@ -45,6 +45,12 @@ func run(parent context.Context, stdout, stderr io.Writer, lookupEnv func(string
 		if cfg.Description != "" {
 			_, _ = fmt.Fprintf(stdout, "notes:\n%s\n", cfg.Description)
 		}
+		if cfg.TriggerPipeline {
+			if strings.TrimSpace(cfg.JobToken) == "" {
+				_, _ = fmt.Fprintln(stderr, "[dry-run] provider-gitlab: would need SEMREL_PLUGIN_JOB_TOKEN or CI_JOB_TOKEN to trigger tag pipeline")
+			}
+			_, _ = fmt.Fprintf(stdout, "[dry-run] would trigger GitLab pipeline for tag %s in project %s\n", cfg.TagName, cfg.ProjectID)
+		}
 		return 0
 	}
 
