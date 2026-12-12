@@ -62,6 +62,120 @@ func TestConfigFromLookupEnvUsesDefaultsAndFallbacks(t *testing.T) {
 	}
 }
 
+func TestTriggerPipelineConfiguration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, option, explicitToken, ciToken, dryRun, wantErr string
+		wantTrigger                                           bool
+	}{
+		{name: "default off"},
+		{name: "explicit off", option: "false"},
+		{name: "CI fallback", option: "true", ciToken: " ci-job ", wantTrigger: true},
+		{name: "explicit precedence", option: " ON ", explicitToken: " explicit-job ", ciToken: "ci-job", wantTrigger: true},
+		{name: "missing job token", option: "true", wantTrigger: true, wantErr: "SEMREL_PLUGIN_JOB_TOKEN or CI_JOB_TOKEN is required"},
+		{name: "dry run without job token", option: "true", dryRun: "1", wantTrigger: true},
+		{name: "invalid boolean", option: "typo", wantErr: "SEMREL_PLUGIN_TRIGGER_PIPELINE: must be a boolean"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			values := map[string]string{
+				"SEMREL_PLUGIN_TOKEN": "private-token", "CI_PROJECT_ID": "42", "SEMREL_TAG_NAME": "v1.2.3",
+				"SEMREL_PLUGIN_TRIGGER_PIPELINE": tc.option, "SEMREL_PLUGIN_JOB_TOKEN": tc.explicitToken,
+				"CI_JOB_TOKEN": tc.ciToken, "SEMREL_DRY_RUN": tc.dryRun,
+			}
+			cfg := ConfigFromLookupEnv(func(key string) (string, bool) {
+				value, ok := values[key]
+				return value, ok
+			})
+			if cfg.TriggerPipeline != tc.wantTrigger {
+				t.Fatalf("TriggerPipeline = %v, want %v", cfg.TriggerPipeline, tc.wantTrigger)
+			}
+			wantToken := strings.TrimSpace(tc.explicitToken)
+			if wantToken == "" {
+				wantToken = strings.TrimSpace(tc.ciToken)
+			}
+			if cfg.JobToken != wantToken || cfg.Token != "private-token" {
+				t.Fatalf("unexpected tokens: job=%q release=%q", cfg.JobToken, cfg.Token)
+			}
+			err := cfg.Validate()
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("Validate() = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestCreateReleaseTriggersTagPipeline(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                         string
+		enabled                      bool
+		releaseStatus, triggerStatus int
+		assets, wantErr              string
+		wantTrigger                  bool
+	}{
+		{name: "enabled", enabled: true, releaseStatus: 201, triggerStatus: 201, wantTrigger: true},
+		{name: "default off", releaseStatus: 201},
+		{name: "release failure", enabled: true, releaseStatus: 403, wantErr: "create release: status 403"},
+		{name: "asset failure", enabled: true, releaseStatus: 201, assets: "nonexistent-pipeline-test-asset", wantErr: "matched no files"},
+		{name: "trigger failure", enabled: true, releaseStatus: 201, triggerStatus: 403, wantTrigger: true, wantErr: "trigger tag pipeline: status 403"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var paths []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				paths = append(paths, r.URL.EscapedPath())
+				if r.Method != http.MethodPost {
+					t.Errorf("method = %s", r.Method)
+				}
+				switch r.URL.EscapedPath() {
+				case "/gitlab/api/v4/projects/group%2Fproject/releases":
+					if r.Header.Get("PRIVATE-TOKEN") != "private-token" {
+						t.Error("release authentication changed")
+					}
+					w.WriteHeader(tc.releaseStatus)
+					_, _ = w.Write([]byte(`{"tag_name":"release/v1.2.3","name":"release/v1.2.3"}`))
+				case "/gitlab/api/v4/projects/group%2Fproject/trigger/pipeline":
+					if r.Header.Get("JOB-TOKEN") != "job-token" || r.Header.Get("PRIVATE-TOKEN") != "" {
+						t.Error("pipeline must use only job-token authentication")
+					}
+					if err := r.ParseForm(); err != nil {
+						t.Errorf("ParseForm(): %v", err)
+					}
+					if r.PostForm.Get("ref") != "release/v1.2.3" || r.PostForm.Get("token") != "job-token" || r.URL.RawQuery != "" {
+						t.Errorf("unexpected pipeline form or query: %v %q", r.PostForm, r.URL.RawQuery)
+					}
+					w.WriteHeader(tc.triggerStatus)
+					_, _ = w.Write([]byte(`{"message":"job-token"}`))
+				default:
+					t.Errorf("unexpected path: %s", r.URL.EscapedPath())
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			creator := New(Config{
+				BaseURL: srv.URL + "/gitlab/", ProjectID: "group/project", Token: "private-token",
+				JobToken: "job-token", TriggerPipeline: tc.enabled, TagName: "release/v1.2.3",
+				Name: "release/v1.2.3", Branch: "main", Assets: tc.assets, HTTPClient: srv.Client(),
+			})
+			_, err := creator.CreateRelease(context.Background())
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("CreateRelease() = %v, want %q", err, tc.wantErr)
+			}
+			if err != nil && strings.Contains(err.Error(), "job-token") {
+				t.Fatal("error exposed the job token")
+			}
+			wantRequests := 1
+			if tc.wantTrigger {
+				wantRequests++
+			}
+			if len(paths) != wantRequests {
+				t.Fatalf("requests = %v, want %d", paths, wantRequests)
+			}
+		})
+	}
+}
+
 func TestConfigFromLookupEnvCanDisableMergeRequestComments(t *testing.T) {
 	t.Parallel()
 

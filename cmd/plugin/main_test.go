@@ -80,11 +80,12 @@ func TestRunDryRunWithoutToken(t *testing.T) {
 
 	exitCode := run(context.Background(), &stdout, &stderr, func(key string) (string, bool) {
 		values := map[string]string{
-			"SEMREL_PLUGIN_PROJECT_ID": "42",
-			"SEMREL_TAG_NAME":          "v1.2.3",
-			"SEMREL_CHANGELOG":         "release notes",
-			"SEMREL_PLUGIN_ASSETS":     "dist/*.tar.gz",
-			"SEMREL_DRY_RUN":           "true",
+			"SEMREL_PLUGIN_PROJECT_ID":       "42",
+			"SEMREL_TAG_NAME":                "v1.2.3",
+			"SEMREL_CHANGELOG":               "release notes",
+			"SEMREL_PLUGIN_ASSETS":           "dist/*.tar.gz",
+			"SEMREL_DRY_RUN":                 "true",
+			"SEMREL_PLUGIN_TRIGGER_PIPELINE": "true",
 		}
 		value, ok := values[key]
 		return value, ok
@@ -99,7 +100,8 @@ func TestRunDryRunWithoutToken(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "[dry-run] would create GitLab release v1.2.3") ||
 		!strings.Contains(stdout.String(), "release notes") ||
-		!strings.Contains(stdout.String(), "dist/*.tar.gz") {
+		!strings.Contains(stdout.String(), "dist/*.tar.gz") ||
+		!strings.Contains(stdout.String(), "would trigger GitLab pipeline for tag v1.2.3 in project 42") {
 		t.Fatalf("unexpected stdout %q", stdout.String())
 	}
 }
@@ -117,12 +119,13 @@ func TestNumericDryRunDoesNotCreateRelease(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	values := map[string]string{
-		"SEMREL_PLUGIN_BASE_URL":       server.URL,
-		"SEMREL_PLUGIN_TOKEN":          "token",
-		"SEMREL_PLUGIN_PROJECT_ID":     "42",
-		"SEMREL_PLUGIN_COMMENT_ON_MRS": "false",
-		"SEMREL_TAG_NAME":              "v1.2.3",
-		"SEMREL_DRY_RUN":               "1",
+		"SEMREL_PLUGIN_BASE_URL":         server.URL,
+		"SEMREL_PLUGIN_TOKEN":            "token",
+		"SEMREL_PLUGIN_PROJECT_ID":       "42",
+		"SEMREL_PLUGIN_COMMENT_ON_MRS":   "false",
+		"SEMREL_TAG_NAME":                "v1.2.3",
+		"SEMREL_DRY_RUN":                 "1",
+		"SEMREL_PLUGIN_TRIGGER_PIPELINE": "true",
 	}
 	code := run(context.Background(), &stdout, &stderr, func(key string) (string, bool) {
 		value, ok := values[key]
@@ -133,6 +136,10 @@ func TestNumericDryRunDoesNotCreateRelease(t *testing.T) {
 	}
 	if code != 0 || !strings.Contains(stdout.String(), "[dry-run]") {
 		t.Fatalf("dry-run code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "would trigger GitLab pipeline for tag v1.2.3 in project 42") ||
+		!strings.Contains(stderr.String(), "would need SEMREL_PLUGIN_JOB_TOKEN or CI_JOB_TOKEN") {
+		t.Fatalf("missing dry-run trigger preview: stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
 }
 
@@ -174,6 +181,59 @@ func TestRunCreateReleaseSuccess(t *testing.T) {
 	}
 	if stderr.String() != "plugin_schema_version=1\n" {
 		t.Fatalf("expected empty stderr, got %q", stderr.String())
+	}
+}
+
+func TestRunTriggersTagPipelineWithCIJobToken(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusCreated, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			var requests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Header.Get("JOB-TOKEN") != "ci-job" {
+					t.Error("expected CI job-token authentication")
+				}
+				switch r.URL.Path {
+				case "/api/v4/projects/77/releases":
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write([]byte(`{"tag_name":"v2.0.0","name":"v2.0.0"}`))
+				case "/api/v4/projects/77/trigger/pipeline":
+					if requests.Load() != 2 {
+						t.Error("pipeline triggered before release publication")
+					}
+					if err := r.ParseForm(); err != nil || r.PostForm.Get("ref") != "v2.0.0" {
+						t.Errorf("unexpected trigger ref: %v, error: %v", r.PostForm, err)
+					}
+					w.WriteHeader(status)
+				default:
+					t.Errorf("unexpected request: %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer srv.Close()
+			values := map[string]string{
+				"SEMREL_PLUGIN_BASE_URL": srv.URL, "CI_PROJECT_ID": "77", "CI_JOB_TOKEN": "ci-job",
+				"SEMREL_TAG_NAME": "v2.0.0", "SEMREL_PLUGIN_USE_JOB_TOKEN": "true",
+				"SEMREL_PLUGIN_TRIGGER_PIPELINE": "true", "SEMREL_PLUGIN_COMMENT_ON_MRS": "false",
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(context.Background(), &stdout, &stderr, func(key string) (string, bool) {
+				value, ok := values[key]
+				return value, ok
+			})
+			if requests.Load() != 2 {
+				t.Fatalf("requests = %d, want 2", requests.Load())
+			}
+			if status == http.StatusCreated {
+				if code != 0 || !strings.Contains(stdout.String(), "created GitLab release v2.0.0") {
+					t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+				}
+			} else if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "trigger tag pipeline: status 403") {
+				t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+			}
+		})
 	}
 }
 
