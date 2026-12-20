@@ -14,6 +14,7 @@ import (
 	"time"
 
 	plugin "github.com/SemRels/provider-gitlab/internal/plugin"
+	"github.com/SemRels/semrel-api/pullrequest"
 )
 
 const pluginSchemaVersion = 1
@@ -26,6 +27,9 @@ func main() {
 
 func run(parent context.Context, stdout, stderr io.Writer, lookupEnv func(string) (string, bool)) int {
 	_, _ = fmt.Fprintf(stderr, "plugin_schema_version=%d\n", pluginSchemaVersion)
+	if mrCfg, ok, err := plugin.MergeRequestConfigFromLookupEnv(lookupEnv); ok {
+		return runMergeRequestOperation(parent, mrCfg, err, stdout, stderr)
+	}
 	cfg := plugin.ConfigFromLookupEnv(lookupEnv)
 	if err := cfg.Validate(); err != nil {
 		_, _ = fmt.Fprintf(stderr, "provider-gitlab: %v\n", err)
@@ -69,6 +73,30 @@ func run(parent context.Context, stdout, stderr io.Writer, lookupEnv func(string
 	}
 
 	_, _ = fmt.Fprintf(stdout, "created GitLab release %s\n", release.TagName)
+	return 0
+}
+
+// runMergeRequestOperation handles SEMREL_OPERATION (release-PR mode) and
+// prints the semrel_pull_request= result line core parses.
+func runMergeRequestOperation(parent context.Context, cfg plugin.MergeRequestConfig, cfgErr error, stdout, stderr io.Writer) int {
+	if cfgErr != nil {
+		_, _ = fmt.Fprintf(stderr, "provider-gitlab: %v\n", cfgErr)
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(parent, commandTimeout)
+	defer cancel()
+	res, err := plugin.RunMergeRequestOperation(ctx, cfg)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "provider-gitlab: %v\n", err)
+		return 1
+	}
+	prefix := ""
+	if cfg.DryRun {
+		prefix = "[dry-run] would have "
+	}
+	_, _ = fmt.Fprintf(stderr, "provider-gitlab: %s%s merge request %s -> %s in project %s %s\n",
+		prefix, res.Action, cfg.Request.Head, cfg.Request.Base, cfg.ProjectID, res.URL)
+	_, _ = fmt.Fprintln(stdout, pullrequest.FormatResult(res))
 	return 0
 }
 
