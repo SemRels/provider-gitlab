@@ -322,3 +322,27 @@ func TestHelpers(t *testing.T) {
 		t.Fatalf("expected fallback, got %q", got)
 	}
 }
+
+func TestRunMergeRequestOperationDryRunPrintsResult(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+	values := map[string]string{
+		"CI_PROJECT_ID":    "42",
+		"SEMREL_DRY_RUN":   "true",
+		"SEMREL_OPERATION": "upsert-pull-request",
+		"SEMREL_PR_HEAD":   "semrel/release-main",
+		"SEMREL_PR_BASE":   "main",
+		"SEMREL_PR_TITLE":  "chore(release): v1.4.0",
+	}
+	code := run(context.Background(), &stdout, &stderr, func(k string) (string, bool) {
+		v, ok := values[k]
+		return v, ok
+	})
+	if code != 0 {
+		t.Fatalf("code=%d stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `semrel_pull_request={"action":"created"`) {
+		t.Fatalf("stdout=%q", stdout.String())
+	}
+}
