@@ -18,6 +18,14 @@ as failure. Install the binary in `~/.semrel/plugins/` or anywhere on your
 
 ## Installation
 
+```sh
+semrel plugin install @semrel/provider-gitlab
+```
+
+This installs the binary from the registry and records its checksums in
+`.semrel.lock`. See the [plugin documentation] for configuration, prerequisites,
+and dry-run behavior.
+
 ### Binary
 
 ```bash
@@ -164,3 +172,5 @@ published release remains; retries are not automatically deduplicated.
 ## License
 
 Apache-2.0
+
+[plugin documentation]: https://www.semrel.io/plugins/providers/provider-gitlab/
