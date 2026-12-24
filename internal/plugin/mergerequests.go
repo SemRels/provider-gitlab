@@ -22,22 +22,18 @@ import (
 const draftPrefix = "Draft: "
 
 // MergeRequestConfig is the input of a release-PR operation
-// (SEMREL_OPERATION=upsert-pull-request|close-pull-request).
+// (ProviderPlugin.UpsertPullRequest / ClosePullRequest).
 type MergeRequestConfig struct {
 	Config
 	Request pullrequest.Request
 }
 
-// MergeRequestConfigFromLookupEnv reads a merge-request operation from the
-// environment. ok is false when SEMREL_OPERATION is unset, i.e. the plugin
-// runs as a normal release provider.
-func MergeRequestConfigFromLookupEnv(lookupEnv func(string) (string, bool)) (cfg MergeRequestConfig, ok bool, err error) {
-	req, ok, err := pullrequest.RequestFromEnv(lookupEnv)
-	if !ok || err != nil {
-		return MergeRequestConfig{}, ok, err
-	}
-	cfg = MergeRequestConfig{Config: ConfigFromLookupEnv(lookupEnv), Request: req}
-	return cfg, true, cfg.validate()
+// NewMergeRequestConfig combines the plugin configuration read through
+// lookupEnv with the release-PR request req and validates it. Release
+// validation (e.g. the tag name) does not apply to merge-request operations.
+func NewMergeRequestConfig(lookupEnv func(string) (string, bool), req pullrequest.Request) (MergeRequestConfig, error) {
+	cfg := MergeRequestConfig{Config: ConfigFromLookupEnv(lookupEnv), Request: req}
+	return cfg, cfg.validate()
 }
 
 func (c MergeRequestConfig) validate() error {

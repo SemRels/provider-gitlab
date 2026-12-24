@@ -121,12 +121,6 @@ func mrLookup(baseURL string, extra map[string]string) func(string) (string, boo
 		"GITLAB_TOKEN":           "token",
 		"CI_PROJECT_ID":          "42",
 		"SEMREL_PLUGIN_BASE_URL": baseURL,
-		pullrequest.EnvOperation: string(pullrequest.OperationUpsert),
-		pullrequest.EnvHead:      "semrel/release-main",
-		pullrequest.EnvBase:      "main",
-		pullrequest.EnvTitle:     "chore(release): v1.4.0",
-		pullrequest.EnvBody:      "## v1.4.0",
-		pullrequest.EnvLabels:    `["release"]`,
 	}
 	for k, v := range extra {
 		values[k] = v
@@ -137,11 +131,26 @@ func mrLookup(baseURL string, extra map[string]string) func(string) (string, boo
 	}
 }
 
-func runMR(t *testing.T, lookup func(string) (string, bool)) pullrequest.Result {
+func upsertRequest(edit func(*pullrequest.Request)) pullrequest.Request {
+	req := pullrequest.Request{
+		Operation: pullrequest.OperationUpsert,
+		Head:      "semrel/release-main",
+		Base:      "main",
+		Title:     "chore(release): v1.4.0",
+		Body:      "## v1.4.0",
+		Labels:    []string{"release"},
+	}
+	if edit != nil {
+		edit(&req)
+	}
+	return req
+}
+
+func runMR(t *testing.T, lookup func(string) (string, bool), req pullrequest.Request) pullrequest.Result {
 	t.Helper()
-	cfg, ok, err := MergeRequestConfigFromLookupEnv(lookup)
-	if !ok || err != nil {
-		t.Fatalf("config ok=%v err=%v", ok, err)
+	cfg, err := NewMergeRequestConfig(lookup, req)
+	if err != nil {
+		t.Fatalf("config: %v", err)
 	}
 	res, err := RunMergeRequestOperation(context.Background(), cfg)
 	if err != nil {
@@ -153,7 +162,7 @@ func runMR(t *testing.T, lookup func(string) (string, bool)) pullrequest.Result 
 func TestMergeRequestUpsertIsIdempotentAndKeepsDraft(t *testing.T) {
 	fake, srv := newFakeGitLabMRs(t)
 
-	res := runMR(t, mrLookup(srv.URL, map[string]string{pullrequest.EnvDraft: "true"}))
+	res := runMR(t, mrLookup(srv.URL, nil), upsertRequest(func(r *pullrequest.Request) { r.Draft = true }))
 	if res.Action != pullrequest.ActionCreated || res.Number != 1 || res.State != "open" {
 		t.Fatalf("create = %+v", res)
 	}
@@ -161,14 +170,14 @@ func TestMergeRequestUpsertIsIdempotentAndKeepsDraft(t *testing.T) {
 		t.Fatalf("draft title = %v", fake.mrs[1]["title"])
 	}
 
-	res = runMR(t, mrLookup(srv.URL, nil))
+	res = runMR(t, mrLookup(srv.URL, nil), upsertRequest(nil))
 	if res.Action != pullrequest.ActionUnchanged || fake.count("PUT") != 0 {
 		t.Fatalf("second upsert = %+v calls=%v", res, fake.calls)
 	}
 
-	res = runMR(t, mrLookup(srv.URL, map[string]string{
-		pullrequest.EnvTitle:  "chore(release): v1.5.0",
-		pullrequest.EnvLabels: `["release","bump:minor"]`,
+	res = runMR(t, mrLookup(srv.URL, nil), upsertRequest(func(r *pullrequest.Request) {
+		r.Title = "chore(release): v1.5.0"
+		r.Labels = []string{"release", "bump:minor"}
 	}))
 	if res.Action != pullrequest.ActionUpdated || res.Number != 1 {
 		t.Fatalf("update = %+v", res)
@@ -186,46 +195,45 @@ func TestMergeRequestUpsertIsIdempotentAndKeepsDraft(t *testing.T) {
 
 func TestMergeRequestClose(t *testing.T) {
 	fake, srv := newFakeGitLabMRs(t)
-	runMR(t, mrLookup(srv.URL, nil))
-	closeEnv := mrLookup(srv.URL, map[string]string{
-		pullrequest.EnvOperation: string(pullrequest.OperationClose),
-		pullrequest.EnvComment:   "nothing to release",
-	})
-	if res := runMR(t, closeEnv); res.Action != pullrequest.ActionClosed || res.State != "closed" {
+	runMR(t, mrLookup(srv.URL, nil), upsertRequest(nil))
+	closeReq := pullrequest.Request{
+		Operation: pullrequest.OperationClose,
+		Head:      "semrel/release-main",
+		Base:      "main",
+		Comment:   "nothing to release",
+	}
+	if res := runMR(t, mrLookup(srv.URL, nil), closeReq); res.Action != pullrequest.ActionClosed || res.State != "closed" {
 		t.Fatalf("close = %+v", res)
 	}
 	if len(fake.notes) != 1 {
 		t.Fatalf("notes = %v", fake.notes)
 	}
-	if res := runMR(t, closeEnv); res.Action != pullrequest.ActionNone {
+	if res := runMR(t, mrLookup(srv.URL, nil), closeReq); res.Action != pullrequest.ActionNone {
 		t.Fatalf("second close = %+v", res)
 	}
 }
 
 func TestMergeRequestDryRunDoesNotWrite(t *testing.T) {
 	fake, srv := newFakeGitLabMRs(t)
-	res := runMR(t, mrLookup(srv.URL, map[string]string{"SEMREL_DRY_RUN": "true"}))
+	res := runMR(t, mrLookup(srv.URL, map[string]string{"SEMREL_DRY_RUN": "true"}), upsertRequest(nil))
 	if res.Action != pullrequest.ActionCreated || fake.count("POST") != 0 {
 		t.Fatalf("dry run = %+v calls=%v", res, fake.calls)
 	}
 }
 
 func TestMergeRequestConfigValidation(t *testing.T) {
-	if _, ok, _ := MergeRequestConfigFromLookupEnv(func(string) (string, bool) { return "", false }); ok {
-		t.Fatal("no operation must report ok=false")
-	}
-	_, ok, err := MergeRequestConfigFromLookupEnv(mrLookup("https://gitlab.com", map[string]string{
+	_, err := NewMergeRequestConfig(mrLookup("https://gitlab.com", map[string]string{
 		"GITLAB_TOKEN": "", "CI_JOB_TOKEN": "job",
-	}))
-	if !ok || err == nil || !strings.Contains(err.Error(), "CI_JOB_TOKEN cannot") {
-		t.Fatalf("job token: ok=%v err=%v", ok, err)
+	}), upsertRequest(nil))
+	if err == nil || !strings.Contains(err.Error(), "CI_JOB_TOKEN cannot") {
+		t.Fatalf("job token: err=%v", err)
 	}
-	_, _, err = MergeRequestConfigFromLookupEnv(mrLookup("https://gitlab.com", map[string]string{"CI_PROJECT_ID": ""}))
+	_, err = NewMergeRequestConfig(mrLookup("https://gitlab.com", map[string]string{"CI_PROJECT_ID": ""}), upsertRequest(nil))
 	if err == nil || !strings.Contains(err.Error(), "PROJECT_ID") {
 		t.Fatalf("project id: err=%v", err)
 	}
 	// Release validation (tag name) must not apply to merge-request operations.
-	if _, ok, err := MergeRequestConfigFromLookupEnv(mrLookup("https://gitlab.com", nil)); !ok || err != nil {
-		t.Fatalf("valid: ok=%v err=%v", ok, err)
+	if _, err := NewMergeRequestConfig(mrLookup("https://gitlab.com", nil), upsertRequest(nil)); err != nil {
+		t.Fatalf("valid: err=%v", err)
 	}
 }
