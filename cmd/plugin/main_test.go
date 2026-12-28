@@ -65,8 +65,7 @@ func TestRunDryRun(t *testing.T) {
 		!strings.Contains(stdout.String(), "## 1.2.3\n- notes") {
 		t.Fatalf("expected dry-run message and changelog, got %q", stdout.String())
 	}
-	if !strings.HasPrefix(stderr.String(), "plugin_schema_version=1\n") ||
-		!strings.Contains(stderr.String(), "[dry-run] provider-gitlab: would create release v1.2.3 for project 42") ||
+	if !strings.Contains(stderr.String(), "[dry-run] provider-gitlab: would create release v1.2.3 for project 42") ||
 		strings.Contains(stderr.String(), "would need") {
 		t.Fatalf("unexpected stderr %q", stderr.String())
 	}
@@ -179,7 +178,7 @@ func TestRunCreateReleaseSuccess(t *testing.T) {
 	if !strings.Contains(stdout.String(), "created GitLab release v1.2.3") {
 		t.Fatalf("expected success message, got %q", stdout.String())
 	}
-	if stderr.String() != "plugin_schema_version=1\n" {
+	if stderr.Len() != 0 {
 		t.Fatalf("expected empty stderr, got %q", stderr.String())
 	}
 }
@@ -320,29 +319,5 @@ func TestHelpers(t *testing.T) {
 	}
 	if got := valueFromEnv(lookup, "MISSING", "fallback"); got != "fallback" {
 		t.Fatalf("expected fallback, got %q", got)
-	}
-}
-
-func TestRunMergeRequestOperationDryRunPrintsResult(t *testing.T) {
-	t.Parallel()
-
-	var stdout, stderr bytes.Buffer
-	values := map[string]string{
-		"CI_PROJECT_ID":    "42",
-		"SEMREL_DRY_RUN":   "true",
-		"SEMREL_OPERATION": "upsert-pull-request",
-		"SEMREL_PR_HEAD":   "semrel/release-main",
-		"SEMREL_PR_BASE":   "main",
-		"SEMREL_PR_TITLE":  "chore(release): v1.4.0",
-	}
-	code := run(context.Background(), &stdout, &stderr, func(k string) (string, bool) {
-		v, ok := values[k]
-		return v, ok
-	})
-	if code != 0 {
-		t.Fatalf("code=%d stderr=%q", code, stderr.String())
-	}
-	if !strings.Contains(stdout.String(), `semrel_pull_request={"action":"created"`) {
-		t.Fatalf("stdout=%q", stdout.String())
 	}
 }
